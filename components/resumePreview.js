@@ -291,12 +291,12 @@ ${exp.points
     .join("\n");
 
   const renderProjects = projects
-    .filter((proj) => proj.title || proj.subtitle || proj.date)
+    .filter((proj) => proj.title || proj.subtitle || proj.techstack || proj.date)
     .map(
       (proj) => `
 \\resumeSubheadingProject
   {${escape(proj.title || "")}}
-  {${escape(proj.subtitle || "")}}
+  {${escape(proj.subtitle || proj.techstack || "")}}
   {${escape(proj.date || "")}}
 ${
   Array.isArray(proj.points) && proj.points.filter(Boolean).length
@@ -375,7 +375,7 @@ ${proj.points
 \\newcommand{\\resumeSubheadingProject}[3]{
   \\item
   \\begin{tabular*}{0.97\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}
-    \\textbf{#1} $|$ \\textit{#2} & #3 \\
+    \\textbf{#1} $|$ \\textit{#2} & #3 \\\\
   \\end{tabular*}\\vspace{-2pt}
 }
 
@@ -385,10 +385,14 @@ ${proj.points
 \\begin{center}
   \\textbf{\\Huge \\scshape ${escape(name)}} \\\\
   \\vspace{1pt}
-  \\small ${escape(phone)} $|$
-  \\href{mailto:${escape(email)}}{${escape(email)}} $|$
-  ${linkedin ? `\\href{${escape(linkedin)}}{${escape(linkedinLabel)}} $|$` : ""}
-  ${github ? `\\href{${escape(github)}}{${escape(githubLabel)}}` : ""}
+  \\small ${[
+    phone ? escape(phone) : "",
+    email ? `\\href{mailto:${escape(email)}}{${escape(email)}}` : "",
+    linkedin ? `\\href{${escape(linkedin)}}{${escape(linkedinLabel)}}` : "",
+    github ? `\\href{${escape(github)}}{${escape(githubLabel)}}` : "",
+  ]
+    .filter(Boolean)
+    .join(" $|$ \n  ")}
 \\end{center}
 
 % Education

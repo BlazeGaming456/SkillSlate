@@ -11,14 +11,18 @@ export default function DashboardPage () {
   const { data: session, status } = useSession()
   const [resumes, setResumes] = useState([])
   const [loading, setLoading] = useState(true)
+  const [fetchError, setFetchError] = useState('')
 
   //Fetches resumes from the API when the user is authenticated
   const fetchResumes = async () => {
     if (status === 'authenticated') {
+      setLoading(true)
+      setFetchError('')
       try {
         const res = await fetch('/api/resumes')
         if (!res.ok) {
-          // If unauthorized, force sign out or show error
+          const errData = await res.json().catch(() => ({}))
+          setFetchError(errData.error || 'Failed to load saved resumes.')
           setResumes([])
           setLoading(false)
           return
@@ -30,6 +34,7 @@ export default function DashboardPage () {
           setResumes([])
         }
       } catch (err) {
+        setFetchError(err.message || 'Failed to load saved resumes.')
         setResumes([])
       }
       setLoading(false)
@@ -84,11 +89,15 @@ export default function DashboardPage () {
     )
 
   //Calculate best and average ATS scores for analytics
+  const scoredResumes = resumes.filter(r => typeof r.atsScore === 'number')
   const bestScore =
-    resumes.length > 0 ? Math.max(...resumes.map(r => r.atsScore)) : 0
+    scoredResumes.length > 0
+      ? Math.max(...scoredResumes.map(r => r.atsScore))
+      : 0
   const avgScore =
-    resumes.length > 0
-      ? resumes.reduce((acc, r) => acc + r.atsScore, 0) / resumes.length
+    scoredResumes.length > 0
+      ? scoredResumes.reduce((acc, r) => acc + r.atsScore, 0) /
+        scoredResumes.length
       : 0
 
   return (
@@ -155,7 +164,24 @@ export default function DashboardPage () {
           transition={{ duration: 0.6, delay: 0.4 }}
         >
           <div className='bg-[#2a2a2a] rounded-2xl shadow-2xl border border-gray-700 p-8'>
-            <ResumeListClient resumes={resumes} onDelete={handleDelete} />
+            {fetchError ? (
+              <div className='text-center py-8 space-y-4'>
+                <p className='text-red-400 font-mono text-lg font-bold'>
+                  Could not load your saved resumes
+                </p>
+                <p className='text-gray-400 font-mono text-sm break-words'>
+                  {fetchError}
+                </p>
+                <button
+                  onClick={fetchResumes}
+                  className='bg-[#00f5a0] hover:bg-[#00d488] text-black font-mono font-bold px-5 py-2.5 rounded-lg transition-colors'
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <ResumeListClient resumes={resumes} onDelete={handleDelete} />
+            )}
           </div>
         </motion.section>
       </div>

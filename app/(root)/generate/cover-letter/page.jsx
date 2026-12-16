@@ -42,6 +42,8 @@ function coverLetterReducer (state, action) {
 const Page = () => {
   const [state, dispatch] = useReducer(coverLetterReducer, initialState)
   const [pdfUrl, setPdfUrl] = useState('')
+  const [pdfError, setPdfError] = useState('')
+  const [compilingPdf, setCompilingPdf] = useState(false)
   const [step, setStep] = useState(1)
   const [loading, setLoading] = useState(false)
 
@@ -75,35 +77,43 @@ const Page = () => {
   //Submits the cover letter data to the backend for PDF generation
   const handleSubmit = async e => {
     e.preventDefault()
+    setCompilingPdf(true)
+    setPdfError('')
     try {
       const latex = generateLatexFromState(state)
 
-      console.log(latex)
+      const res = await fetch('/api/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: latex, compiler: 'pdflatex' })
+      })
 
-      const res = await fetch(
-        process.env.NEXT_PUBLIC_LATEX_COMPILER_URL || 'https://latex-compiler-backend-production-3063.up.railway.app/compile',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: latex, compiler: 'pdflatex' })
-        }
-      )
-
-      if (!res.ok || res.headers.get('Content-Type') !== 'application/pdf') {
+      const contentType = res.headers.get('content-type') || ''
+      if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
         const err = await res.text()
-        console.error('LaTeX Compile Error:\n', err)
-        alert('LaTeX error! Check console for details.')
+        let message = 'LaTeX compilation failed.'
+        try {
+          const parsed = JSON.parse(err)
+          if (parsed?.error) message = parsed.error
+        } catch {
+          if (err) message = err
+        }
+        console.error('LaTeX Compile Error:\n', message)
+        setPdfError(message)
         return
       }
 
       const blob = await res.blob()
       const genPdfUrl = URL.createObjectURL(blob)
-      setPdfUrl(genPdfUrl)
-
-      //Open PDF in new tab/window
-      window.open(genPdfUrl, '_blank')
+      setPdfUrl(prev => {
+        if (prev) URL.revokeObjectURL(prev)
+        return genPdfUrl
+      })
     } catch (error) {
       console.error('Error: ', error.message)
+      setPdfError(error.message || 'Failed to generate cover letter PDF.')
+    } finally {
+      setCompilingPdf(false)
     }
   }
 
@@ -373,12 +383,12 @@ const Page = () => {
                     </motion.button>
                     <motion.button
                       onClick={handleSubmit}
-                      disabled={!state.content}
+                      disabled={!state.content || compilingPdf}
                       className='bg-[#00f5a0] text-black px-6 py-3 rounded-lg hover:bg-[#00d488] transition-all duration-300 font-mono font-bold shadow-lg hover:shadow-xl transform hover:scale-105 disabled:bg-gray-400 disabled:cursor-not-allowed'
                       whileHover={{ scale: 1.05 }}
                       whileTap={{ scale: 0.95 }}
                     >
-                      🎯 Generate PDF
+                      {compilingPdf ? 'Compiling PDF...' : '🎯 Generate PDF'}
                     </motion.button>
                   </div>
                 </div>
@@ -387,23 +397,78 @@ const Page = () => {
           </AnimatePresence>
         </div>
 
-        {/* Right Side - Static */}
+        {/* Right Side - Preview or Intro */}
         <div className='w-full md:w-1/2 p-6 bg-[#1c1c1c]'>
-          <div className='flex items-center justify-center h-full'>
-            <div className='text-center max-w-md'>
-              <div className='w-20 h-20 bg-[#00f5a0] rounded-full flex items-center justify-center mx-auto mb-6'>
-                <span className='text-3xl'>✉️</span>
+          {compilingPdf ? (
+            <div className='flex items-center justify-center h-full min-h-[400px]'>
+              <div className='text-center'>
+                <div className='animate-spin rounded-full h-16 w-16 border-b-2 border-[#00f5a0] mx-auto mb-4'></div>
+                <div className='text-[#00f5a0] text-xl font-mono font-bold animate-pulse'>
+                  Generating PDF...
+                </div>
               </div>
-              <h2 className='text-3xl font-bold text-white font-mono mb-4'>
-                Let's Generate Your Cover Letter
-              </h2>
-              <p className='text-gray-400 text-lg font-mono leading-relaxed'>
-                Create a compelling cover letter that showcases your skills and
-                experience. Our AI-powered tool will help you craft the perfect
-                introduction to potential employers.
-              </p>
             </div>
-          </div>
+          ) : pdfError ? (
+            <div className='flex items-center justify-center h-full min-h-[400px]'>
+              <div className='bg-[#2a2a2a] p-6 rounded-xl border border-red-500/60 text-center max-w-md space-y-3'>
+                <h3 className='text-red-400 font-mono text-lg font-bold'>
+                  PDF Generation Failed
+                </h3>
+                <p className='text-gray-300 text-sm font-mono break-words'>
+                  {pdfError}
+                </p>
+              </div>
+            </div>
+          ) : pdfUrl ? (
+            <div className='space-y-4'>
+              <div className='bg-[#2a2a2a] p-4 rounded-xl border border-gray-600 flex items-center justify-between gap-4'>
+                <h3 className='text-white font-mono text-lg'>
+                  Cover Letter Preview
+                </h3>
+                <div className='flex gap-2'>
+                  <a
+                    href={pdfUrl}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                    className='bg-gray-600 hover:bg-gray-500 text-white font-mono text-sm font-medium px-3 py-2 rounded-lg transition-colors'
+                  >
+                    Open
+                  </a>
+                  <a
+                    href={pdfUrl}
+                    download='cover-letter.pdf'
+                    className='bg-[#00f5a0] hover:bg-[#00d488] text-black font-mono text-sm font-bold px-3 py-2 rounded-lg transition-colors'
+                  >
+                    Download PDF
+                  </a>
+                </div>
+              </div>
+              <div className='bg-white rounded-xl shadow-2xl overflow-hidden border border-gray-300'>
+                <iframe
+                  src={pdfUrl}
+                  className='w-full h-[80vh]'
+                  title='Cover Letter PDF Preview'
+                  type='application/pdf'
+                />
+              </div>
+            </div>
+          ) : (
+            <div className='flex items-center justify-center h-full'>
+              <div className='text-center max-w-md'>
+                <div className='w-20 h-20 bg-[#00f5a0] rounded-full flex items-center justify-center mx-auto mb-6'>
+                  <span className='text-3xl'>✉️</span>
+                </div>
+                <h2 className='text-3xl font-bold text-white font-mono mb-4'>
+                  Let's Generate Your Cover Letter
+                </h2>
+                <p className='text-gray-400 text-lg font-mono leading-relaxed'>
+                  Create a compelling cover letter that showcases your skills and
+                  experience. Our AI-powered tool will help you craft the perfect
+                  introduction to potential employers.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

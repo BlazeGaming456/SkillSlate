@@ -174,27 +174,29 @@ const initialState = {
   linkedin: '',
   education: [{ title: '', date: '', subtitle: '', points: [''] }],
   experience: [{ title: '', date: '', subtitle: '', points: [''] }],
-  projects: [{ title: '', date: '', techstack: '', points: [''] }],
+  projects: [{ title: '', date: '', subtitle: '', points: [''] }],
   achievements: [''],
   skills: [{ type: '', tools: '' }]
 }
 
-export default function ResumeForm ({ initialData = null }) {
+export default function ResumeForm ({ initialData = null, resumeId = null }) {
   const [state, dispatch] = useReducer(
     resumeReducer,
     initialData || initialState
   )
   const [step, setStep] = useState(1)
   const [pdfUrl, setPdfUrl] = useState('')
+  const [pdfError, setPdfError] = useState('')
   const [latexCode, setLatexCode] = useState('')
+  const [currentResumeId, setCurrentResumeId] = useState(resumeId)
+  const [saving, setSaving] = useState(false)
+  const [saveStatus, setSaveStatus] = useState(null)
+  const [retryNonce, setRetryNonce] = useState(0)
   const [improvedPoints, setImprovedPoints] = useState([])
   const [showModal, setShowModal] = useState(false)
   const [aiImprovementType, setAIImprovementType] = useState('')
   const { data: session, status } = useSession()
   const email = session?.user?.email
-  if (status === 'authenticated') {
-    console.log(email)
-  }
   const [loading, setLoading] = useState(false)
 
   // Experience AI generator
@@ -213,45 +215,66 @@ export default function ResumeForm ({ initialData = null }) {
   const [aiAchievementPrompt, setAiAchievementPrompt] = useState('')
   const [aiAchievementResponse, setAiAchievementResponse] = useState('')
 
-  //Generating the live resume preview url
-  //useEffect doesn't directly support async, so you have to create a function within it
+  // Generating the live resume preview URL (debounced & proxied to avoid CORS/request floods)
   useEffect(() => {
-    try {
-      const generatePdfUrl = async () => {
-        const latex = generateLatexFromState(state)
-        setLatexCode(latex)
+    const latex = generateLatexFromState(state)
+    setLatexCode(latex)
 
-        console.log(latex)
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      setLoading(true)
+      setPdfError('')
+      try {
+        const res = await fetch('/api/compile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: latex, compiler: 'pdflatex' }),
+          signal: controller.signal
+        })
 
-        //Calls the backend to compile the LaTeX code into a PDF
-        const res = await fetch(
-          process.env.NEXT_PUBLIC_LATEX_COMPILER_URL || 'https://latex-compiler-backend-production-3063.up.railway.app/compile',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: latex, compiler: 'pdflatex' })
+        const contentType = res.headers.get('content-type') || ''
+        if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
+          const errText = await res.text()
+          let message = 'Failed to compile PDF preview.'
+          try {
+            const parsed = JSON.parse(errText)
+            message = parsed.error || message
+          } catch {
+            if (errText) message = errText
           }
-        )
-
-        if (!res.ok || res.headers.get('Content-Type') !== 'application/pdf') {
-          const err = await res.text()
-          console.error('LaTeX Compile Error:\n', err)
-          alert('LaTeX error! Check console for details.')
+          console.error('LaTeX Compile Error:\n', message)
+          setPdfError(message)
           return
         }
 
         const blob = await res.blob()
         const genPdfUrl = URL.createObjectURL(blob)
-        setPdfUrl(genPdfUrl)
+        setPdfUrl(prev => {
+          if (prev) URL.revokeObjectURL(prev)
+          return genPdfUrl
+        })
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('PDF preview error:', error)
+        setPdfError(error.message || 'Unable to reach PDF compiler service.')
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false)
+        }
       }
+    }, 500)
 
-      generatePdfUrl()
-    } catch (error) {
-      console.error('Error: ', error.message)
-    } finally {
-      setTimeout(() => setLoading(false), 400)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
     }
-  }, [state])
+  }, [state, retryNonce])
+
+  useEffect(() => {
+    return () => {
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl)
+    }
+  }, [pdfUrl])
 
   // Function to generate points using AI for experience, skills, projects, and achievements
   const handleExperienceAi = async () => {
@@ -325,33 +348,65 @@ export default function ResumeForm ({ initialData = null }) {
   //Function to save the resume in the database if the user is authenticated
   const handleSave = async () => {
     if (status !== 'authenticated' || !email) {
-      alert('You must be signed in to save your resume.')
-      return
-    }
-
-    const res = await fetch('/api/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        latexCode,
-        userId: email,
-        data: state,
-        name: state.name
+      setSaveStatus({
+        type: 'error',
+        message: 'You must be signed in to save your resume.'
       })
-    })
-
-    const contentType = res.headers.get('content-type')
-    if (!res.ok || !contentType?.includes('application/json')) {
-      const text = await res.text()
-      console.error('Unexpected response:', text)
       return
     }
 
-    const data = await res.json()
-    if (data.success) {
-      console.log('Resume saved successfully:', data.resume)
-    } else {
-      console.log('Failed to save resume:', data.error)
+    setSaving(true)
+    setSaveStatus(null)
+    try {
+      const latexToSave = latexCode || generateLatexFromState(state)
+      const res = await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: currentResumeId,
+          latexCode: latexToSave,
+          userId: email,
+          data: state,
+          name: state.name
+        })
+      })
+
+      const contentType = res.headers.get('content-type') || ''
+      if (!res.ok || !contentType.includes('application/json')) {
+        const text = await res.text()
+        console.error('Unexpected save response:', text)
+        let message = 'Failed to save resume. Please check your connection and try again.'
+        try {
+          const parsed = JSON.parse(text)
+          if (parsed?.error) message = parsed.error
+        } catch {}
+        setSaveStatus({ type: 'error', message })
+        return
+      }
+
+      const data = await res.json()
+      if (data.success) {
+        if (data.resume?.id) {
+          setCurrentResumeId(data.resume.id)
+        }
+        setSaveStatus({
+          type: 'success',
+          message: 'Resume saved to your dashboard!'
+        })
+      } else {
+        setSaveStatus({
+          type: 'error',
+          message: data.error || 'Failed to save resume.'
+        })
+      }
+    } catch (error) {
+      console.error('Save error:', error)
+      setSaveStatus({
+        type: 'error',
+        message: error.message || 'Network error while saving resume.'
+      })
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -1320,7 +1375,7 @@ export default function ResumeForm ({ initialData = null }) {
                   </div>
                 </div>
 
-                <div className='mt-8 flex gap-4'>
+                <div className='mt-8 flex flex-wrap gap-4'>
                   <motion.button
                     onClick={() => setStep(6)}
                     className='bg-gray-600 hover:bg-gray-700 text-white px-6 py-3 rounded-lg transition-all duration-300 font-mono font-bold'
@@ -1330,10 +1385,7 @@ export default function ResumeForm ({ initialData = null }) {
                     ← Back
                   </motion.button>
                   <motion.button
-                    onClick={() => {
-                      console.log('Resume Data:', state)
-                      alert('Resume generated! Check console for data')
-                    }}
+                    onClick={() => setRetryNonce(n => n + 1)}
                     className='bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded-lg transition-all duration-300 font-mono font-bold shadow-lg hover:shadow-xl transform hover:scale-105'
                     whileHover={{ scale: 1.05 }}
                     whileTap={{ scale: 0.95 }}
@@ -1342,13 +1394,25 @@ export default function ResumeForm ({ initialData = null }) {
                   </motion.button>
                   <motion.button
                     onClick={handleSave}
-                    className='bg-[#00f5a0] text-black px-6 py-3 rounded-lg hover:bg-[#00d488] transition-all duration-300 font-mono font-bold shadow-lg hover:shadow-xl transform hover:scale-105'
+                    disabled={saving}
+                    className='bg-[#00f5a0] text-black px-6 py-3 rounded-lg hover:bg-[#00d488] disabled:opacity-60 disabled:cursor-not-allowed transition-all duration-300 font-mono font-bold shadow-lg hover:shadow-xl transform hover:scale-105'
                     whileHover={{ scale: 1.05 }}
                     whileTap={{ scale: 0.95 }}
                   >
-                    💾 Save Resume
+                    {saving ? 'Saving...' : '💾 Save Resume'}
                   </motion.button>
                 </div>
+                {saveStatus && (
+                  <div
+                    className={`mt-4 p-4 rounded-lg border font-mono text-sm ${
+                      saveStatus.type === 'success'
+                        ? 'bg-emerald-950/60 border-[#00f5a0] text-[#00f5a0]'
+                        : 'bg-red-950/60 border-red-500 text-red-300'
+                    }`}
+                  >
+                    {saveStatus.message}
+                  </div>
+                )}
               </>
             </motion.div>
           )}
@@ -1367,56 +1431,84 @@ export default function ResumeForm ({ initialData = null }) {
                 </div>
               </div>
             </div>
-          ) : (
-            state !== initialState &&
-            pdfUrl && (
-              <div className='mb-4'>
-                {/* Desktop: Show Live Preview text and iframe */}
-                <div className='hidden md:block'>
-                  <div className='bg-[#2a2a2a] p-4 rounded-xl border border-gray-600 mb-4'>
-                    <h3 className='text-white font-mono text-lg mb-2'>
+          ) : pdfError ? (
+            <div className='bg-[#2a2a2a] p-6 rounded-xl border border-red-500/60 text-center space-y-4'>
+              <h3 className='text-red-400 font-mono text-lg font-bold'>
+                PDF Preview Failed
+              </h3>
+              <p className='text-gray-300 text-sm font-mono break-words'>
+                {pdfError}
+              </p>
+              <button
+                onClick={() => setRetryNonce(n => n + 1)}
+                className='bg-[#00f5a0] text-black px-5 py-2.5 rounded-lg hover:bg-[#00d488] font-mono font-bold transition-colors'
+              >
+                Retry Preview
+              </button>
+            </div>
+          ) : pdfUrl ? (
+            <div className='mb-4'>
+              {/* Desktop: Show Live Preview text and iframe */}
+              <div className='hidden md:block'>
+                <div className='bg-[#2a2a2a] p-4 rounded-xl border border-gray-600 mb-4 flex items-center justify-between gap-4'>
+                  <div>
+                    <h3 className='text-white font-mono text-lg mb-1'>
                       Live Preview
                     </h3>
                     <p className='text-gray-400 text-sm'>
                       Your resume updates in real-time
                     </p>
                   </div>
-                  <div className='bg-white rounded-xl shadow-2xl overflow-hidden border border-gray-300 min-h-[200px] flex items-center justify-center'>
-                    {pdfUrl ? (
-                      <iframe
-                        src={pdfUrl}
-                        className='w-full h-[85vh]'
-                        title='PDF Preview'
-                        type='application/pdf'
-                      />
-                    ) : (
-                      <div className='text-gray-400 text-center font-mono p-8'>
-                        PDF preview is not available. Please generate your
-                        resume to see the live preview.
-                      </div>
-                    )}
-                  </div>
-                </div>
-                {/* Mobile: Show only a button/link to open PDF if available */}
-                <div className='block md:hidden'>
-                  {pdfUrl ? (
+                  <div className='flex gap-2'>
                     <a
                       href={pdfUrl}
                       target='_blank'
                       rel='noopener noreferrer'
-                      className='w-full block text-center bg-[#00f5a0] text-black font-bold font-mono rounded-lg py-4 px-6 shadow-lg hover:bg-[#00d488] transition-all duration-300'
+                      className='bg-gray-600 hover:bg-gray-500 text-white font-mono text-sm font-medium px-3 py-2 rounded-lg transition-colors'
                     >
-                      Open PDF Resume Preview
+                      Open
                     </a>
-                  ) : (
-                    <div className='text-gray-400 text-center font-mono p-8'>
-                      PDF preview is not available. Please generate your resume
-                      to see the preview.
-                    </div>
-                  )}
+                    <a
+                      href={pdfUrl}
+                      download={`${(state.name || 'resume').trim() || 'resume'}.pdf`}
+                      className='bg-[#00f5a0] hover:bg-[#00d488] text-black font-mono text-sm font-bold px-3 py-2 rounded-lg transition-colors'
+                    >
+                      Download PDF
+                    </a>
+                  </div>
+                </div>
+                <div className='bg-white rounded-xl shadow-2xl overflow-hidden border border-gray-300 min-h-[200px] flex items-center justify-center'>
+                  <iframe
+                    src={pdfUrl}
+                    className='w-full h-[85vh]'
+                    title='PDF Preview'
+                    type='application/pdf'
+                  />
                 </div>
               </div>
-            )
+              {/* Mobile: Show buttons to open or download PDF */}
+              <div className='flex flex-col gap-3 md:hidden'>
+                <a
+                  href={pdfUrl}
+                  target='_blank'
+                  rel='noopener noreferrer'
+                  className='w-full block text-center bg-[#00f5a0] text-black font-bold font-mono rounded-lg py-4 px-6 shadow-lg hover:bg-[#00d488] transition-all duration-300'
+                >
+                  Open PDF Resume Preview
+                </a>
+                <a
+                  href={pdfUrl}
+                  download={`${(state.name || 'resume').trim() || 'resume'}.pdf`}
+                  className='w-full block text-center bg-gray-700 text-white font-bold font-mono rounded-lg py-3 px-6 shadow-lg hover:bg-gray-600 transition-all duration-300'
+                >
+                  Download PDF
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className='bg-[#2a2a2a] p-8 rounded-xl border border-gray-600 text-gray-400 text-center font-mono'>
+              Your live PDF preview will appear here shortly.
+            </div>
           )}
         </div>
 

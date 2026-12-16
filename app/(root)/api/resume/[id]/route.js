@@ -1,6 +1,7 @@
 //Here, we handle resume retrieval and deletion, including PDF generation from LaTeX code.
 
 import prisma from "@/lib/db";
+import { compileLatexToPdf } from "@/lib/latex-compiler";
 import { NextResponse } from "next/server";
 
 //Function to retrieve a resume by ID when we click on a resume in the Dashboard
@@ -18,43 +19,37 @@ export async function GET(req, { params }) {
     // Check if this is a PDF request
     const url = new URL(req.url);
     if (url.searchParams.get("format") === "pdf") {
-      // Generate PDF from LaTeX code
-      const res = await fetch(
-        process.env.NEXT_PUBLIC_LATEX_COMPILER_URL || "https://latex-compiler-backend-production-3063.up.railway.app/compile",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            code: resume.latexCode,
-            compiler: "pdflatex",
-          }),
-        }
-      );
+      try {
+        const buffer = await compileLatexToPdf(resume.latexCode, "pdflatex");
+        const isDownload = url.searchParams.get("download") === "1";
+        const safeName = (resume.name || "resume")
+          .replace(/[^a-zA-Z0-9._-]/g, "_")
+          .replace(/^_+|_+$/g, "") || "resume";
 
-      if (!res.ok || res.headers.get("Content-Type") !== "application/pdf") {
-        const err = await res.text();
+        return new Response(buffer, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `${isDownload ? "attachment" : "inline"}; filename="${safeName}.pdf"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      } catch (err) {
         console.error("LaTeX Compile Error:\n", err);
         return NextResponse.json(
-          { error: "PDF generation failed" },
+          { error: err.message || "PDF generation failed" },
           { status: 500 }
         );
       }
-
-      const buffer = await res.arrayBuffer();
-      return new Response(buffer, {
-        status: 200,
-        headers: {
-          "Content-Type": "application/pdf",
-          "Content-Disposition": `inline; filename="${
-            resume.name || "resume"
-          }.pdf"`,
-        },
-      });
     }
 
     return NextResponse.json(resume);
   } catch (error) {
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    console.error("GET /api/resume/[id] error:", error);
+    return NextResponse.json(
+      { error: error.message || "Server error" },
+      { status: 500 }
+    );
   }
 }
 

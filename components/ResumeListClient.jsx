@@ -7,6 +7,7 @@ import { useState } from 'react'
 export default function ResumeListClient ({ resumes, onDelete }) {
   const { data: session } = useSession()
   const [deletingId, setDeletingId] = useState(null)
+  const [downloadingId, setDownloadingId] = useState(null)
 
   const handleDelete = async resumeId => {
     if (!confirm('Are you sure you want to delete this resume?')) {
@@ -35,13 +36,39 @@ export default function ResumeListClient ({ resumes, onDelete }) {
     }
   }
 
-  const handleViewPDF = async resumeId => {
+  const handleViewPDF = resumeId => {
     try {
       // Open PDF in new tab
       window.open(`/api/resume/${resumeId}?format=pdf`, '_blank')
     } catch (error) {
       console.error('PDF generation error:', error)
       alert('Failed to generate PDF')
+    }
+  }
+
+  const handleDownloadPDF = async resume => {
+    setDownloadingId(resume.id)
+    try {
+      const res = await fetch(`/api/resume/${resume.id}?format=pdf&download=1`)
+      const contentType = res.headers.get('content-type') || ''
+      if (!res.ok || !contentType.toLowerCase().includes('application/pdf')) {
+        const errData = await res.json().catch(() => ({}))
+        throw new Error(errData.error || 'Failed to generate PDF')
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${(resume.name || 'resume').trim() || 'resume'}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (error) {
+      console.error('PDF download error:', error)
+      alert(error.message || 'Failed to download PDF')
+    } finally {
+      setDownloadingId(null)
     }
   }
 
@@ -103,7 +130,7 @@ export default function ResumeListClient ({ resumes, onDelete }) {
               </div>
             </div>
 
-            <div className='flex gap-3'>
+            <div className='flex flex-wrap gap-3'>
               <motion.a
                 href={`/generate/resume/${resume.id}`}
                 className='bg-gray-600 hover:bg-gray-500 text-white font-mono font-medium px-4 py-2 rounded-lg transition-all duration-300'
@@ -119,6 +146,15 @@ export default function ResumeListClient ({ resumes, onDelete }) {
                 whileTap={{ scale: 0.98 }}
               >
                 View PDF
+              </motion.button>
+              <motion.button
+                onClick={() => handleDownloadPDF(resume)}
+                disabled={downloadingId === resume.id}
+                className='bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-mono font-bold px-4 py-2 rounded-lg transition-all duration-300'
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+              >
+                {downloadingId === resume.id ? 'Downloading...' : 'Download PDF'}
               </motion.button>
             </div>
           </motion.div>
