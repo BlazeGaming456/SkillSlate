@@ -10,7 +10,12 @@ export async function POST(request) {
     //Retrieve the file from the form data
     const file = formData.get("resume");
 
-    if (!file || file.type !== "application/pdf") {
+    const isPdf =
+      file &&
+      (file.type?.toLowerCase().includes("pdf") ||
+        file.name?.toLowerCase().endsWith(".pdf"));
+
+    if (!isPdf) {
       return NextResponse.json(
         { error: "Invalid file - please upload a PDF" },
         { status: 400 }
@@ -19,6 +24,16 @@ export async function POST(request) {
 
     //Processing the PDF file
     const result = await parsePDF(file);
+
+    if (!result.text || !result.text.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            "Could not extract any text from this PDF. Please upload a text-based PDF (not a scanned image).",
+        },
+        { status: 400 }
+      );
+    }
 
     return NextResponse.json(
       {

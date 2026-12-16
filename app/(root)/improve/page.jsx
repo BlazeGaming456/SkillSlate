@@ -92,7 +92,10 @@ export default function ImproveResume () {
       setResult(review.data)
     } catch (err) {
       console.error('Upload error:', err)
-      const message = err?.response?.data?.error || 'Upload failed'
+      const data = err?.response?.data
+      const message = data?.details
+        ? `${data.error || 'Upload failed'}: ${data.details}`
+        : data?.error || err?.message || 'Upload failed'
       setError(message)
     } finally {
       setIsLoading(false)
@@ -135,7 +138,7 @@ export default function ImproveResume () {
                   ref={fileInputRef}
                   type='file'
                   accept='.pdf'
-                  onChange={e => setFile(e.target.files[0])}
+                  onChange={e => setFile(e.target.files?.[0] || null)}
                   className='hidden'
                 />
                 {file && (
